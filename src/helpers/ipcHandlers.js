@@ -290,6 +290,7 @@ const {
 const { deriveDetectorPreferences } = require("./meetingDetectionPreferencePolicy");
 const { resolveDiarizationInput } = require("./meetingDiarizationInput");
 const { applySmartSpacing } = require("./smartSpacing");
+const { evaluatePasteTarget } = require("./secureFieldGuard");
 const { applyAutoLearnSetting } = require("./autoLearnSetting");
 const {
   DEFAULT_RETENTION_SETTINGS,
@@ -5227,6 +5228,22 @@ class IPCHandlers {
       // the front instead would take a macOS Accessibility read costing hundreds
       // of ms — too slow for the paste hot path.
       const textToPaste = raw === true ? text : applySmartSpacing(text);
+
+      // A password field must never receive the transcript, typed or pasted.
+      // Checked after activation (the probe needs the same target PID) and
+      // before any paste primitive runs; an inconclusive verdict keeps the
+      // paste (see secureFieldGuard.js).
+      const guard = await evaluatePasteTarget({
+        textEditMonitor: this.textEditMonitor,
+        targetPid,
+      });
+      if (!guard.allowed) {
+        return {
+          success: true,
+          pasted: false,
+          reason: "secure-field",
+        };
+      }
 
       let pasteResult;
       try {

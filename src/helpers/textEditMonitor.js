@@ -308,6 +308,46 @@ class TextEditMonitor extends EventEmitter {
     );
   }
 
+  // macOS: whether the focused field must never receive dictated text — a
+  // secure text field, or secure input enabled session-globally (a password
+  // field holding focus in an app whose AX tree is dormant hides the field
+  // from the subrole check). "unknown" (unreadable tree, no binary, non-darwin)
+  // keeps the paste: failing closed there would break dictation in every app
+  // whose tree never wakes. The verdict feeds the paste-path suppression, so
+  // this probe must never be the reason text is withheld from a normal field.
+  async isFocusedSecure(target) {
+    if (process.platform !== "darwin") return "unknown";
+    const resolved = this.resolveBinary();
+    if (!resolved || !target?.pid) return "unknown";
+
+    return new Promise((resolve) => {
+      execFile(
+        resolved.command,
+        [...resolved.args, "--secure-target", String(target.pid)],
+        { timeout: SELECTED_TEXT_TIMEOUT_MS },
+        (error, stdout) => {
+          const verdict = (stdout || "").split("\n")[0].trim();
+          if (verdict === "SECURE") {
+            resolve("secure");
+            return;
+          }
+          if (verdict === "NOT_SECURE") {
+            resolve("normal");
+            return;
+          }
+          // UNKNOWN, a timeout-kill, or a stale binary without the flag: the
+          // tree could not be read, which is not evidence of a secure field.
+          debugLogger.debug("[TextEditMonitor] Secure-target probe inconclusive", {
+            pid: target.pid,
+            verdict: verdict || null,
+            error: error?.message || null,
+          });
+          resolve("unknown");
+        }
+      );
+    });
+  }
+
   // Resolves "editable" | "not_editable" | "unknown". "unknown" is macOS-only:
   // the dormant-Chromium signature, where accessibility cannot inspect the
   // focused field at all. The timeout reuses SELECTED_TEXT_TIMEOUT_MS because

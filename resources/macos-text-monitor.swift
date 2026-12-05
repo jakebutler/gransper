@@ -118,18 +118,21 @@ func observerCallback(
 // Usage: macos-text-monitor <pid>
 //        macos-text-monitor --selected-text <pid>
 //        macos-text-monitor --editable-target <pid>
+//        macos-text-monitor --secure-target <pid>
 //        macos-text-monitor --window-bounds <pid>
 //        macos-text-monitor --app-context <pid>
 let selectionReadMode = CommandLine.arguments.count >= 3 &&
     CommandLine.arguments[1] == "--selected-text"
 let editableTargetMode = CommandLine.arguments.count >= 3 &&
     CommandLine.arguments[1] == "--editable-target"
+let secureTargetMode = CommandLine.arguments.count >= 3 &&
+    CommandLine.arguments[1] == "--secure-target"
 let windowBoundsMode = CommandLine.arguments.count >= 3 &&
     CommandLine.arguments[1] == "--window-bounds"
 let appContextMode = CommandLine.arguments.count >= 3 &&
     CommandLine.arguments[1] == "--app-context"
 let pidArgumentIndex =
-    selectionReadMode || editableTargetMode || windowBoundsMode || appContextMode ? 2 : 1
+    selectionReadMode || editableTargetMode || secureTargetMode || windowBoundsMode || appContextMode ? 2 : 1
 
 guard CommandLine.arguments.count > pidArgumentIndex,
       let targetPid = Int32(CommandLine.arguments[pidArgumentIndex]),
@@ -276,6 +279,35 @@ if editableTargetMode {
     } else {
         writeOutput(elementRole(element) == "AXWindow" ? "UNKNOWN" : "NOT_EDITABLE")
     }
+    exit(0)
+}
+
+// The dictation paste path's secure-field guard. SECURE means the transcript
+// must not be typed or pasted: the focused element is a secure text field, or
+// secure input is enabled session-globally (a password field holding keyboard
+// focus in an app whose tree is dormant — Chromium-family — hides the field
+// from the subrole check). UNKNOWN keeps the paste: an unreadable tree is the
+// normal state in many apps, and failing closed there would break dictation
+// everywhere the AX tree never wakes.
+if secureTargetMode {
+    if IsSecureEventInputEnabled() {
+        writeOutput("SECURE")
+        exit(0)
+    }
+    guard let element = focusedElement else {
+        writeOutput("UNKNOWN")
+        exit(0)
+    }
+    var subroleValue: AnyObject?
+    if AXUIElementCopyAttributeValue(
+        element,
+        kAXSubroleAttribute as CFString,
+        &subroleValue
+    ) == .success, subroleValue as? String == "AXSecureTextField" {
+        writeOutput("SECURE")
+        exit(0)
+    }
+    writeOutput("NOT_SECURE")
     exit(0)
 }
 

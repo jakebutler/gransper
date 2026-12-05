@@ -57,7 +57,9 @@ const MEET_EVENT = {
 function createDetector(overrides = {}) {
   const prompts = [];
   const detector = new BrowserMeetingDetector({
-    reminderScheduler: { getActiveMeetingState: () => ({ activeMeeting: null, upcomingEvents: [] }) },
+    reminderScheduler: {
+      getActiveMeetingState: () => ({ activeMeeting: null, upcomingEvents: [] }),
+    },
     getFrontmostAppContext: async () => null,
     now: overrides.now ?? Date.now,
     setInterval: overrides.setInterval ?? (() => 0),
@@ -131,26 +133,38 @@ test("evaluateSignals prompts only on arm + audio; title shapes the copy", () =>
   const armed = armWindowForEvent(MEET_EVENT, meetingUrlVendor);
 
   // Calendar arm alone never prompts, and audio alone never prompts.
-  assert.deepEqual(evaluateSignals({ armedWindow: armed, audioWitnessed: false, titleMatched: true }), {
-    shouldPrompt: false,
-    audioWithoutTitle: false,
-  });
-  assert.deepEqual(evaluateSignals({ armedWindow: null, audioWitnessed: true, titleMatched: true }), {
-    shouldPrompt: false,
-    audioWithoutTitle: false,
-  });
+  assert.deepEqual(
+    evaluateSignals({ armedWindow: armed, audioWitnessed: false, titleMatched: true }),
+    {
+      shouldPrompt: false,
+      audioWithoutTitle: false,
+    }
+  );
+  assert.deepEqual(
+    evaluateSignals({ armedWindow: null, audioWitnessed: true, titleMatched: true }),
+    {
+      shouldPrompt: false,
+      audioWithoutTitle: false,
+    }
+  );
 
   // The combination prompts; a matched title is the confident case.
-  assert.deepEqual(evaluateSignals({ armedWindow: armed, audioWitnessed: true, titleMatched: true }), {
-    shouldPrompt: true,
-    audioWithoutTitle: false,
-  });
+  assert.deepEqual(
+    evaluateSignals({ armedWindow: armed, audioWitnessed: true, titleMatched: true }),
+    {
+      shouldPrompt: true,
+      audioWithoutTitle: false,
+    }
+  );
   // Audio without a readable title still prompts (it names the vendor), so
   // the user — not the heuristic — decides.
-  assert.deepEqual(evaluateSignals({ armedWindow: armed, audioWitnessed: true, titleMatched: false }), {
-    shouldPrompt: true,
-    audioWithoutTitle: true,
-  });
+  assert.deepEqual(
+    evaluateSignals({ armedWindow: armed, audioWitnessed: true, titleMatched: false }),
+    {
+      shouldPrompt: true,
+      audioWithoutTitle: true,
+    }
+  );
 });
 
 test("the YouTube false positive prompts with the tab named, never records", async () => {
@@ -470,7 +484,10 @@ test("claimsAudioEvent routes armed-window audio to the detector", async () => {
 
   // A browser capturing the mic is claimed while armed.
   assert.equal(
-    detector.claimsAudioEvent({ attributed: true, apps: [{ id: "com.google.chrome", name: "Google Chrome" }] }),
+    detector.claimsAudioEvent({
+      attributed: true,
+      apps: [{ id: "com.google.chrome", name: "Google Chrome" }],
+    }),
     true
   );
   // Unattributed audio while armed is claimed too — the combination gate,
@@ -483,7 +500,10 @@ test("claimsAudioEvent routes armed-window audio to the detector", async () => {
   );
   // Attributed non-browser audio is not claimed.
   assert.equal(
-    detector.claimsAudioEvent({ attributed: true, apps: [{ id: "com.apple.logic", name: "Logic" }] }),
+    detector.claimsAudioEvent({
+      attributed: true,
+      apps: [{ id: "com.apple.logic", name: "Logic" }],
+    }),
     false
   );
 });
@@ -495,14 +515,119 @@ test("claimsAudioEvent is false with no armed window or when stopped", async () 
   // Nothing armed: even a browser capture is not claimed — the engine's
   // generic path handles it.
   assert.equal(
-    detector.claimsAudioEvent({ attributed: true, apps: [{ id: "com.google.chrome", name: "Google Chrome" }] }),
+    detector.claimsAudioEvent({
+      attributed: true,
+      apps: [{ id: "com.google.chrome", name: "Google Chrome" }],
+    }),
     false
   );
 
   detector.setArmedEvents([MEET_EVENT]);
   detector.stop();
   assert.equal(
-    detector.claimsAudioEvent({ attributed: true, apps: [{ id: "com.google.chrome", name: "Google Chrome" }] }),
+    detector.claimsAudioEvent({
+      attributed: true,
+      apps: [{ id: "com.google.chrome", name: "Google Chrome" }],
+    }),
     false
   );
+});
+
+// Dictation arbitration: a sticky suspension must hold the monitor tap down
+// and the witnesses dead even while the tick re-arms windows, until an
+// explicit resume lifts it (the engine's setUserRecording path).
+test("suspension holds the monitor tap down across re-arming until resume", async () => {
+  const clock = createClock(Date.parse(MEET_EVENT.start_time));
+  let started = 0;
+  let stopped = 0;
+  const { detector } = createDetector({
+    now: clock.now,
+    createMonitorTap: () => ({
+      isAvailable: () => true,
+      start: async () => {
+        started += 1;
+      },
+      stop: async () => {
+        stopped += 1;
+      },
+    }),
+  });
+
+  detector.setArmedEvents([MEET_EVENT]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(started, 1, "armed window starts the tap");
+
+  detector.suspendMonitoring();
+  assert.equal(stopped, 1, "suspension stops the tap");
+
+  // The production tick re-arms every second; the suspension must hold.
+  detector.setArmedEvents([MEET_EVENT]);
+  await new Promise((resolve) => setImmediate(resolve));
+  await detector._monitorPump();
+  assert.equal(started, 1, "the tick must not restart a suspended tap");
+  assert.equal(detector._monitorTap, null);
+
+  detector.resumeMonitoring();
+  await new Promise((resolve) => setImmediate(resolve));
+  await detector._monitorPump();
+  assert.equal(started, 2, "resume restarts the tap in the still-armed window");
+});
+
+test("a suspended detector never prompts from armed-window audio", async () => {
+  const clock = createClock(Date.parse(MEET_EVENT.start_time));
+  const { detector, prompts } = createDetector({ now: clock.now });
+
+  detector.setArmedEvents([MEET_EVENT]);
+  detector.suspendMonitoring();
+
+  // The dictation's own mic audio, routed while suspended: the witness must
+  // not arm and the combination gate must not fire (findings doc 1d item 3).
+  await detector.handleSustainedAudio();
+  assert.equal(detector.micWitnessed(), false);
+  assert.equal(prompts.length, 0);
+
+  // A late tick cannot resurrect a prompt either.
+  await detector._evaluate();
+  assert.equal(prompts.length, 0);
+
+  // Resuming without a witness still prompts nothing.
+  detector.resumeMonitoring();
+  await detector._evaluate();
+  assert.equal(prompts.length, 0);
+});
+
+test("resume after suspension lets a fresh witness prompt again", async () => {
+  const clock = createClock(Date.parse(MEET_EVENT.start_time));
+  const { detector, prompts } = createDetector({
+    now: clock.now,
+    createMonitorTap: () => ({
+      isAvailable: () => true,
+      start: async () => {},
+      stop: async () => {},
+    }),
+  });
+
+  detector.setArmedEvents([MEET_EVENT]);
+  detector.suspendMonitoring();
+  await detector.handleSustainedAudio();
+  assert.equal(prompts.length, 0, "suspended audio never arms the witness");
+
+  detector.resumeMonitoring();
+  await detector.handleSustainedAudio();
+  await detector._evaluate();
+  assert.equal(prompts.length, 1, "post-resume audio is a real witness again");
+});
+
+test("stop clears a suspension so a fresh start begins unsuspended", async () => {
+  const clock = createClock(Date.parse(MEET_EVENT.start_time));
+  const { detector } = createDetector({ now: clock.now });
+
+  detector.suspendMonitoring();
+  detector.stop();
+  detector.start();
+  assert.equal(detector._suspended, false);
+  // And the tap follows the armed window again.
+  detector.setArmedEvents([MEET_EVENT]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notEqual(detector._monitorTimer, null);
 });

@@ -126,6 +126,7 @@ export const useAudioRecording = (toast, options = {}) => {
   const wasRecordingRef = useRef(false);
   const pastesInFlightRef = useRef(0);
   const clipboardNoticeShownRef = useRef(false);
+  const secureFieldNoticeShownRef = useRef(false);
   const wasMicUnavailableRef = useRef(false);
   const demoKindRef = useRef("dictation");
   const onDemoEventRef = useRef(options.onDemoEvent);
@@ -1158,6 +1159,24 @@ export const useAudioRecording = (toast, options = {}) => {
                 code: "ACCESSIBILITY_PERMISSION_REQUIRED",
                 clipboardFallback: true,
               });
+            } else if (pasteOutcome.reason === "secure-field") {
+              // A password field must never see the transcript, and the
+              // transcript must not sit on the clipboard either — the user
+              // pasting it manually would defeat the guard. Once per launch:
+              // a password manager's autofill focus can fire this repeatedly.
+              if (
+                generation === dictationErrorGenerationRef.current &&
+                !startLockRef.current &&
+                !secureFieldNoticeShownRef.current
+              ) {
+                secureFieldNoticeShownRef.current = true;
+                window.electronAPI?.hideDictationPreview?.();
+                showDictationError({
+                  title: t("hooks.audioRecording.secureField.title"),
+                  description: t("hooks.audioRecording.secureField.description"),
+                  offerTranscript: false,
+                });
+              }
             } else if (pasteOutcome.reason === "modifiers-held") {
               await reportHeldBackPaste(
                 "modifiers-held",

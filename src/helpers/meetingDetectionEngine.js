@@ -1061,6 +1061,16 @@ class MeetingDetectionEngine {
   setUserRecording(active) {
     this._userRecording = active;
     this.audioActivityDetector.setUserRecording(active);
+    // Dictation owns the machine's audio attention like a recording does:
+    // the browser detector's monitor tap must not run behind it, and its own
+    // mic audio must never arm the browser witness (the armed-window
+    // dictation false-prompt case). The warm-hold forward below stays
+    // forward-only — a held stream is not a recording and must not suspend.
+    if (active) {
+      this.browserMeetingDetector?.suspendMonitoring();
+    } else {
+      this.browserMeetingDetector?.resumeMonitoring();
+    }
 
     // Dictation reports preparing, processing and idle as not recording, so one
     // gap between dictations reports it several times; a replaced timer must

@@ -1700,3 +1700,44 @@ test("a linkless outside meeting opens an editable note without requesting recor
   assert.equal(noteNavigations[0].noteId, 41);
   assert.deepEqual(meetingNavigations, []);
 });
+
+// Dictation↔meeting arbitration: the dictation-side recording gate suspends
+// the browser detector's monitor tap for the duration, and the warm-hold
+// forward stays forward-only (a held stream is not a recording).
+test("setUserRecording(true) suspends the browser detector until it clears", () => {
+  const calls = [];
+  const { engine } = createEngine({
+    createBrowserMeetingDetector: () => ({
+      claimsAudioEvent: () => false,
+      handleSustainedAudio: () => {},
+      suspendMonitoring: () => calls.push("suspend"),
+      resumeMonitoring: () => calls.push("resume"),
+      start: () => {},
+      stop: () => {},
+    }),
+  });
+
+  engine.setUserRecording(true);
+  assert.deepEqual(calls, ["suspend"], "dictation start suspends the tap");
+
+  engine.setUserRecording(false);
+  assert.deepEqual(calls, ["suspend", "resume"], "dictation end resumes the tap");
+});
+
+test("setMicWarmHold never suspends or resumes the browser detector", () => {
+  const calls = [];
+  const { engine } = createEngine({
+    createBrowserMeetingDetector: () => ({
+      claimsAudioEvent: () => false,
+      handleSustainedAudio: () => {},
+      suspendMonitoring: () => calls.push("suspend"),
+      resumeMonitoring: () => calls.push("resume"),
+      start: () => {},
+      stop: () => {},
+    }),
+  });
+
+  engine.setMicWarmHold(true);
+  engine.setMicWarmHold(false);
+  assert.deepEqual(calls, [], "a warm-hold is not a recording; the tap must keep running");
+});

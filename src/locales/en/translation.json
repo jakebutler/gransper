@@ -1136,6 +1136,10 @@
         "copiedDescription": "Your text is on the clipboard. Automatic pasting needs Accessibility permission. Press {{shortcut}} to paste manually.",
         "dontShowAgain": "Don't show again"
       },
+      "secureField": {
+        "title": "Dictation not inserted",
+        "description": "The field you were in is a secure field (like a password box), so your dictation was not inserted. Move to a normal text field and dictate again."
+      },
       "pasteFailed": {
         "title": "Couldn't paste automatically"
       },

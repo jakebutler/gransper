@@ -108,6 +108,11 @@ class BrowserMeetingDetector {
     this._monitorTap = null;
     this._promptedKeys = new Set();
     this._running = false;
+    // Sticky suspension: while set, the monitor tap stays down and the
+    // witnesses stay dead even as the tick re-arms windows. Without it the
+    // tick's setArmedEvents -> _syncMonitor would restart the tap within a
+    // second of any suspension (including the recording-start one).
+    this._suspended = false;
     this._micWitnessUntil = 0;
     this._monitorStarting = false;
     this._monitorBackoffUntil = 0;
@@ -136,20 +141,37 @@ class BrowserMeetingDetector {
     this._armed = [];
     this._promptedKeys.clear();
     this._micWitnessUntil = 0;
+    // A fresh start() must begin unsuspended: the suspension belongs to the
+    // recording or dictation that asked for it, not to the detector's lifetime.
+    this._suspended = false;
   }
 
-  // A real recording owns capture from here on: drop the monitor tap and the
-  // witnesses so the detector stays quiet behind the live session.
+  // A real recording (or user dictation) owns capture from here on: drop the
+  // monitor tap and the witnesses so the detector stays quiet behind the live
+  // session. Sticky until resumeMonitoring — the tick must not restart the tap
+  // while the suspension holds.
   suspendMonitoring() {
+    this._suspended = true;
     this._stopMonitorTick();
     this._micWitnessUntil = 0;
+  }
+
+  // Lifts the suspension; the tick's next _syncMonitor restarts the tap if an
+  // armed window is open. Resume is explicit so a dictation ending cannot be
+  // confused with one starting.
+  resumeMonitoring() {
+    if (!this._suspended) return;
+    this._suspended = false;
+    this._syncMonitor();
   }
 
   // The mic witness, routed by the detection engine: sustained audio the
   // engine classified as browser-attributed (or unattributed while armed).
   // Returns the evaluation promise so callers that care can await the prompt.
   handleSustainedAudio() {
-    if (!this._running) return Promise.resolve();
+    // A suspended detector is behind a live recording or dictation; its own
+    // mic audio must never arm the witness (the dictation false-prompt case).
+    if (!this._running || this._suspended) return Promise.resolve();
     // Already sustained by the mic detector's own threshold and attributed
     // per process — a browser capturing the microphone.
     this._micWitnessUntil = this._now() + AUDIO_WITNESS_SUSTAIN_MS;
@@ -161,6 +183,10 @@ class BrowserMeetingDetector {
   // attribute (the capture PIDs named no app). The engine routes claimed
   // events here so the combination gate — never the audio alone — decides.
   claimsAudioEvent(data) {
+    // Deliberately NOT gated on suspension: a claimed event routes to
+    // handleSustainedAudio, which a suspension no-ops — the event is
+    // swallowed. Returning false here would drop it to the engine's generic
+    // audio path, prompting exactly the false prompt a suspension prevents.
     if (!this._running) return false;
     if (!vendorInWindow(this._armed, this._now())) return false;
     const apps = data?.apps ?? [];
@@ -181,7 +207,8 @@ class BrowserMeetingDetector {
   }
 
   _syncMonitor() {
-    const wanted = this._running && vendorInWindow(this._armed, this._now()) != null;
+    const wanted =
+      this._running && !this._suspended && vendorInWindow(this._armed, this._now()) != null;
     if (wanted) this._startMonitorTick();
     else this._stopMonitorTick();
   }
@@ -212,7 +239,7 @@ class BrowserMeetingDetector {
   }
 
   async _monitorPump() {
-    if (!this._running || !vendorInWindow(this._armed, this._now())) {
+    if (!this._running || this._suspended || !vendorInWindow(this._armed, this._now())) {
       this._stopMonitorTick();
       return;
     }
@@ -314,7 +341,7 @@ class BrowserMeetingDetector {
   }
 
   async _evaluate() {
-    if (!this._running) return;
+    if (!this._running || this._suspended) return;
     const now = this._now();
     const armedWindow = vendorInWindow(this._armed, now);
     if (!armedWindow) return;
